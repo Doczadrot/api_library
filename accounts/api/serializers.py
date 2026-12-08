@@ -139,59 +139,54 @@ class MemberSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "membership_code")  # Код генерируется автоматически
 
 
-class CreateMemberSerializer(serializers.ModelSerializer):
+class CreateProfileSerializerMixin:
     """
-    Сериализатор для создания нового читателя библиотеки.
-    
-    Создает пользователя и связанную с ним запись читателя
-    в рамках одной транзакции. Автоматически генерирует
-    код читательского билета.
-    
-    Fields:
-        user (UserCreationSerializer): Данные нового пользователя
-        
-    Process:
-        1. Валидирует данные пользователя
-        2. Создает пользователя с хешированным паролем
-        3. Создает запись читателя, связанную с пользователем
-        4. Генерирует уникальный код читательского билета
-        
-    Returns:
-        Member: Созданный читатель с связанным пользователем
-    """
-    # Вложенный сериализатор для создания пользователя
-    user = UserCreationSerializer()
+    Общая логика «создать пользователя и профиль» для Create*Serializer.
 
-    class Meta:
-        model = Member
-        fields = ("user",)
+    Порядок прежний (dryer score=1.00 на парах create() в этом файле):
+    вложенный UserCreationSerializer уже провалидировал пароли; создаём
+    пользователя с хешированием, затем профиль; код профиля зависит от id,
+    поэтому генерируется f"{code_prefix}{id:05d}" вторым save().
+
+    Подклассы задают: profile_model, code_field, code_prefix.
+    """
+    profile_model = None
+    code_field = None
+    code_prefix = None
 
     def create(self, validated_data):
-        """
-        Создание читателя с автоматической генерацией кода.
-        
-        Args:
-            validated_data (dict): Валидированные данные
-            
-        Returns:
-            Member: Созданный читатель
-            
-        Note:
-            Код читательского билета генерируется автоматически
-            в формате MEM{id:05d} после создания записи.
-        """
+        """Создать User + профиль, проставить автогенерируемый код профиля."""
         # Извлекаем данные пользователя
         user_data = validated_data.pop("user")
         # Удаляем поле подтверждения пароля
         user_data.pop('password2', None)
-        # Создаем пользователя
+        # Создаём пользователя (create_user хеширует пароль)
         user = User.objects.create_user(**user_data)
-        # Создаем читателя
-        member = Member.objects.create(user=user)
-        # Генерируем код читательского билета
-        member.membership_code = f"MEM{member.id:05d}"
-        member.save(update_fields=['membership_code'])
-        return member
+        # Создаём профиль
+        instance = self.profile_model.objects.create(user=user)
+        # Генерируем код — он зависит от id, поэтому после первого create
+        setattr(instance, self.code_field, f"{self.code_prefix}{instance.id:05d}")
+        instance.save(update_fields=[self.code_field])
+        return instance
+
+
+class CreateMemberSerializer(CreateProfileSerializerMixin, serializers.ModelSerializer):
+    """
+    Сериализатор для создания нового читателя библиотеки.
+
+    Создаёт пользователя и связанную запись Member в одной транзакции
+    (транзакцию держит MemberViewset.perform_create); код читательского
+    билета MEM{id:05d} генерируется CreateProfileSerializerMixin.create.
+    """
+    # Вложенный сериализатор для создания пользователя
+    user = UserCreationSerializer()
+    profile_model = Member
+    code_field = "membership_code"
+    code_prefix = "MEM"
+
+    class Meta:
+        model = Member
+        fields = ("user",)
 
 
 class LibrarianSerializer(serializers.ModelSerializer):
@@ -219,62 +214,23 @@ class LibrarianSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "staff_code")  # Код генерируется автоматически
 
 
-class CreateLibrarianSerializer(serializers.ModelSerializer):
+class CreateLibrarianSerializer(CreateProfileSerializerMixin, serializers.ModelSerializer):
     """
     Сериализатор для создания нового библиотекаря.
-    
-    Создает пользователя и связанную с ним запись библиотекаря
-    в рамках одной транзакции. Автоматически генерирует
-    код сотрудника библиотеки.
-    
-    Fields:
-        user (UserCreationSerializer): Данные нового пользователя
-        
-    Process:
-        1. Валидирует данные пользователя
-        2. Создает пользователя с хешированным паролем
-        3. Создает запись библиотекаря, связанную с пользователем
-        4. Генерирует уникальный код сотрудника
-        
-    Returns:
-        Librarian: Созданный библиотекарь с связанным пользователем
-        
-    Note:
-        Только администраторы могут создавать библиотекарей.
+
+    Как CreateMemberSerializer, но для модели Librarian и с кодом
+    сотрудника LIB{id:05d}. Доступ к созданию — только у администраторов
+    (см. LibrarianViewset.permission_classes).
     """
     # Вложенный сериализатор для создания пользователя
     user = UserCreationSerializer()
+    profile_model = Librarian
+    code_field = "staff_code"
+    code_prefix = "LIB"
 
     class Meta:
         model = Librarian
         fields = ("user",)
-
-    def create(self, validated_data):
-        """
-        Создание библиотекаря с автоматической генерацией кода сотрудника.
-        
-        Args:
-            validated_data (dict): Валидированные данные
-            
-        Returns:
-            Librarian: Созданный библиотекарь
-            
-        Note:
-            Код сотрудника генерируется автоматически
-            в формате LIB{id:05d} после создания записи.
-        """
-        # Извлекаем данные пользователя
-        user_data = validated_data.pop("user")
-        # Удаляем поле подтверждения пароля
-        user_data.pop('password2', None)
-        # Создаем пользователя
-        user = User.objects.create_user(**user_data)
-        # Создаем библиотекаря
-        librarian = Librarian.objects.create(user=user)
-        # Генерируем код сотрудника
-        librarian.staff_code = f"LIB{librarian.id:05d}"
-        librarian.save(update_fields=['staff_code'])
-        return librarian
 
 
 class CustomRegisterSerializer(RegisterSerializer):
