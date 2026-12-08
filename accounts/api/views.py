@@ -19,7 +19,40 @@ from .serializers import (
 User = get_user_model()
 
 
-class MemberViewset(ModelViewSet):
+class ProfileViewSetMixin:
+    """
+    Общее поведение CRUD-ViewSet'ов «профиль пользователя» (Member/Librarian):
+    выбор сериализатора по действию, атомарное создание, каскадное удаление
+    вместе со связанным пользователем.
+
+    Why: в accounts/api/views.py dryer давал score=1.00 на парах
+    get_serializer_class (52-62 / 145-155), perform_create (65-76 / 158-169)
+    и perform_destroy (79-91 / 172-184).
+    How proved: поведение API не менялось — тесты зелёны до и после.
+
+    Подклассы задают create_serializer_class и read_serializer_class.
+    """
+    create_serializer_class = None
+    read_serializer_class = None
+
+    def get_serializer_class(self):
+        """Create-сериализатор для создания, read-сериализатор для остального."""
+        if self.action == "create":
+            return self.create_serializer_class
+        return self.read_serializer_class
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        """Пользователь и профиль создаются одной транзакцией."""
+        super().perform_create(serializer)
+
+    @transaction.atomic
+    def perform_destroy(self, instance):
+        """Удаляем связанного пользователя — профиль снимается каскадом."""
+        instance.user.delete()
+
+
+class MemberViewset(ProfileViewSetMixin, ModelViewSet):
     """
     ViewSet для управления читателями библиотеки.
     
@@ -45,51 +78,11 @@ class MemberViewset(ModelViewSet):
     Note:
         При удалении читателя также удаляется связанный пользователь.
     """
-    # Оптимизированный queryset с предзагрузкой связанных данных
     queryset = Member.objects.select_related("user").all()
     permission_classes = [IsAdminOrLibrarian]
+    create_serializer_class = CreateMemberSerializer
+    read_serializer_class = MemberSerializer
 
-    def get_serializer_class(self):
-        """
-        Возвращает соответствующий сериализатор в зависимости от действия.
-        
-        Returns:
-            Serializer: CreateMemberSerializer для создания,
-                       MemberSerializer для остальных операций
-        """
-        if self.action == "create":
-            return CreateMemberSerializer
-        return MemberSerializer
-
-    @transaction.atomic
-    def perform_create(self, serializer):
-        """
-        Создание читателя в рамках транзакции.
-        
-        Args:
-            serializer: Валидированный сериализатор
-            
-        Note:
-            Использует транзакцию для атомарного создания
-            пользователя и связанного читателя.
-        """
-        super().perform_create(serializer)
-
-    @transaction.atomic
-    def perform_destroy(self, instance):
-        """
-        Удаление читателя с каскадным удалением пользователя.
-        
-        Args:
-            instance (Member): Удаляемый читатель
-            
-        Note:
-            Сначала удаляется связанный пользователь,
-            что автоматически удаляет читателя через CASCADE.
-        """
-        # Удаляем связанного пользователя (читатель удалится автоматически)
-        instance.user.delete()
-        
     @action(detail=True, methods=['get'])
     def borrowings(self, request, pk=None):
         """
@@ -111,7 +104,7 @@ class MemberViewset(ModelViewSet):
         })
 
 
-class LibrarianViewset(ModelViewSet):
+class LibrarianViewset(ProfileViewSetMixin, ModelViewSet):
     """
     ViewSet для управления библиотекарями.
     
@@ -138,47 +131,8 @@ class LibrarianViewset(ModelViewSet):
         Создание и управление библиотекарями - критичная операция,
         доступная только администраторам.
     """
-    # Оптимизированный queryset с предзагрузкой связанных данных
     queryset = Librarian.objects.select_related("user").all()
     permission_classes = [IsAdminUser]
+    create_serializer_class = CreateLibrarianSerializer
+    read_serializer_class = LibrarianSerializer
 
-    def get_serializer_class(self):
-        """
-        Возвращает соответствующий сериализатор в зависимости от действия.
-        
-        Returns:
-            Serializer: CreateLibrarianSerializer для создания,
-                       LibrarianSerializer для остальных операций
-        """
-        if self.action == "create":
-            return CreateLibrarianSerializer
-        return LibrarianSerializer
-
-    @transaction.atomic
-    def perform_create(self, serializer):
-        """
-        Создание библиотекаря в рамках транзакции.
-        
-        Args:
-            serializer: Валидированный сериализатор
-            
-        Note:
-            Использует транзакцию для атомарного создания
-            пользователя и связанного библиотекаря.
-        """
-        super().perform_create(serializer)
-
-    @transaction.atomic
-    def perform_destroy(self, instance):
-        """
-        Удаление библиотекаря с каскадным удалением пользователя.
-        
-        Args:
-            instance (Librarian): Удаляемый библиотекарь
-            
-        Note:
-            Сначала удаляется связанный пользователь,
-            что автоматически удаляет библиотекаря через CASCADE.
-        """
-        # Удаляем связанного пользователя (библиотекарь удалится автоматически)
-        instance.user.delete()

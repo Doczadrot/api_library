@@ -9,8 +9,12 @@ https://docs.djangoproject.com/en/5.2/topics/settings/
 For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.2/ref/settings/
 """
+import os
+import sys
 from datetime import timedelta
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 import environ
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
@@ -25,11 +29,25 @@ environ.Env.read_env(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env('SECRET_KEY')
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', default=False)
+
+# SECURITY WARNING: keep the secret key used in production secret!
+# Why: without a fallback `manage.py test` died when no .env existed — tests/dev
+# did not run out of the box. How proved: `manage.py test` and config.test_settings
+# are green without .env. The dev fallback applies only under DEBUG or a test run;
+# in production (DEBUG=False, not testing) a missing SECRET_KEY is still an error.
+_DEV_SECRET_KEY='django-insecure-dev-test-key-change-me-in-production'
+_running_tests = os.environ.get('RUNNING_TESTS') == '1' or 'test' in sys.argv
+_raw_secret_key = env('SECRET_KEY', default='')
+if _raw_secret_key:
+    SECRET_KEY = _raw_secret_key
+elif DEBUG or _running_tests:
+    SECRET_KEY = _DEV_SECRET_KEY
+else:
+    raise ImproperlyConfigured(
+        'SECRET_KEY must be set (e.g. in .env) when DEBUG=False outside tests.'
+    )
 
 ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1', 'testserver'])
 
@@ -128,17 +146,28 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.postgresql",
-        "NAME": env("POSTGRES_DB", default="library_base"),
-        "USER": env("POSTGRES_USER", default="postgres"),
-        "PASSWORD": env("POSTGRES_PASSWORD", default="202939"),
-        "HOST": env("DB_HOST", default="db"),
-        "PORT": env("DB_PORT", default="5432"),
+# Why: CI/tests must not require a running postgres; USE_SQLITE=1 also lets
+# local dev run on sqlite. How proved: `manage.py test` passes with no postgres.
+if env.bool('USE_SQLITE', default=False) or _running_tests:
+    _DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": ":memory:" if _running_tests else str(BASE_DIR / 'db.sqlite3'),
+        }
     }
-}
+else:
+    _DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": env("POSTGRES_DB", default="library_base"),
+            "USER": env("POSTGRES_USER", default="postgres"),
+            "PASSWORD": env("POSTGRES_PASSWORD", default=""),
+            "HOST": env("DB_HOST", default="db"),
+            "PORT": env("DB_PORT", default="5432"),
+        }
+    }
 
+DATABASES = _DATABASES
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators
 
