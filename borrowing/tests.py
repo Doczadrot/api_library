@@ -90,43 +90,41 @@ class BorrowingApiTests(APITestCase):
         self.assertEqual(BorrowedBook.objects.count(), 0, msg="Запись должна быть удалена")
 
 
-    def test_extend_action_shifts_due_date(self):
-        # why: CRAP(view.extend)=16.3 — экшен не покрывался вообще
-        borrowing = BorrowedBook.objects.create(
+    def _borrowing_due_in(self, days=3):
+        """Выдача со сроком через `days` дней (общий фикстур extend-тестов)."""
+        return BorrowedBook.objects.create(
             book_item=self.book_item, borrower=self.member,
-            due_date=date.today() + timedelta(days=3),
+            due_date=date.today() + timedelta(days=days),
         )
-        client = self.auth_client(self.librarian_user)
+
+    def test_extend_action_shifts_due_date_including_default(self):
+        # why: CRAP(view.extend)=16.3 — экшен не покрывался вообще
+        borrowing = self._borrowing_due_in(3)
         url = f"/api/books/{borrowing.id}/extend/"
-        response = client.patch(url, {"days": 4}, format="json")
+
+        response = self.auth_client(self.librarian_user).patch(
+            url, {"days": 4}, format="json"
+        )
         self.assertEqual(response.status_code, status.HTTP_200_OK, msg="Продление на 4 дня должно пройти")
         borrowing.refresh_from_db()
         self.assertEqual(borrowing.due_date, date.today() + timedelta(days=7))
 
-    def test_extend_action_default_days(self):
-        borrowing = BorrowedBook.objects.create(
-            book_item=self.book_item, borrower=self.member,
-            due_date=date.today() + timedelta(days=3),
-        )
-        client = self.auth_client(self.admin)
-        response = client.patch(f"/api/books/{borrowing.id}/extend/", {}, format="json")
+        # Без параметра days — срабатывает default=7 (то же продление повторно)
+        response = self.auth_client(self.admin).patch(url, {}, format="json")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         borrowing.refresh_from_db()
-        self.assertEqual(borrowing.due_date, date.today() + timedelta(days=10), msg="Без days — продление на 7")
+        self.assertEqual(borrowing.due_date, date.today() + timedelta(days=14), msg="Без days — на 7")
 
     def test_extend_action_rejects_out_of_range_days(self):
-        borrowing = BorrowedBook.objects.create(
-            book_item=self.book_item, borrower=self.member,
-            due_date=date.today() + timedelta(days=3),
-        )
+        borrowing = self._borrowing_due_in(3)
         client = self.auth_client(self.librarian_user)
-        url = f"/api/books/{borrowing.id}/extend/"
         for bad in (0, 31, "abc"):
-            response = client.patch(url, {"days": bad}, format="json")
+            response = client.patch(
+                f"/api/books/{borrowing.id}/extend/", {"days": bad}, format="json"
+            )
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, msg=f"days={bad} должен отклоняться")
         borrowing.refresh_from_db()
         self.assertEqual(borrowing.due_date, date.today() + timedelta(days=3), msg="Дата не должна измениться")
-
 
 class BorrowedBookModelTests(TestCase):
     """

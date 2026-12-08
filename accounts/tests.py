@@ -100,24 +100,26 @@ class AccountsProfileApiTests(APITestCase):
             "password2": pw2,
         }}
 
-    def test_admin_creates_member_with_generated_code(self):
-        payload = self.user_payload("newmem", "newmem@example.com", self.PASS, self.PASS)
-        resp = self.client.post("/accounts/api/accounts/members/", payload, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.content)
-
-        from accounts.models import Member
-        member = Member.objects.get(user__username="newmem")
-        self.assertEqual(member.membership_code, f"MEM{member.id:05d}")
-        self.assertNotEqual(member.user.password, self.PASS, msg='пароль должен хешроваться')
-
-    def test_admin_creates_librarian_with_generated_code(self):
-        payload = self.user_payload("newlib", "newlib@example.com", self.PASS, self.PASS)
-        resp = self.client.post("/accounts/api/accounts/librarians/", payload, format="json")
-        self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.content)
-
-        from accounts.models import Librarian
-        librarian = Librarian.objects.get(user__username="newlib")
-        self.assertEqual(librarian.staff_code, f"LIB{librarian.id:05d}")
+    def test_admin_creates_profiles_with_generated_codes(self):
+        """MEM/LIB коды генерируются по id; пароль хешируется — обе модели."""
+        from accounts.models import Librarian, Member
+        cases = (
+            ("newmem", "newmem@example.com", "/accounts/api/accounts/members/",
+             Member, "membership_code", "MEM"),
+            ("newlib", "newlib@example.com", "/accounts/api/accounts/librarians/",
+             Librarian, "staff_code", "LIB"),
+        )
+        for username, email, url, model, code_field, prefix in cases:
+            with self.subTest(profile=username):
+                payload = self.user_payload(username, email, self.PASS, self.PASS)
+                resp = self.client.post(url, payload, format="json")
+                self.assertEqual(resp.status_code, status.HTTP_201_CREATED, resp.content)
+                created = model.objects.get(user__username=username)
+                self.assertEqual(
+                    getattr(created, code_field), f"{prefix}{created.id:05d}"
+                )
+        stored_hash = User.objects.get(username="newmem").password
+        self.assertNotEqual(stored_hash, self.PASS, msg="пароль должен хешроваться")
 
     def test_password_mismatch_rejected_on_member_create(self):
         payload = self.user_payload("badmem", "bad@example.com", self.PASS, self.OTHER_PASS)
